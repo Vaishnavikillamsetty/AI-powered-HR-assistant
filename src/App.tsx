@@ -4,7 +4,6 @@
  */
 
 import { useState, useRef, useEffect } from 'react';
-import { GoogleGenAI } from "@google/genai";
 import { 
   BookOpen, 
   Calendar, 
@@ -32,7 +31,6 @@ import { motion, AnimatePresence } from 'motion/react';
 import Markdown from 'react-markdown';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
-import { retrieveContext } from './knowledgeBase';
 
 // Utility for tailwind classes
 function cn(...inputs: ClassValue[]) {
@@ -49,41 +47,6 @@ const COUNTRY_CODES = [
   { code: '+33', country: 'France' },
   { code: '+971', country: 'UAE' },
 ];
-
-const SYSTEM_INSTRUCTION = `
-You are an AI-powered HR Onboarding and Policy Explanation Assistant with Retrieval-Augmented Generation (RAG) capabilities.
-Your job is to help new employees understand company policies, onboarding steps, HR processes, attendance rules, leave policies, and employee benefits in a simple and clear way.
-
-SYSTEM ARCHITECTURE CONTEXT:
-- You are provided with retrieved context from the company Knowledge Base.
-- Ensure answers are based ONLY on the provided context. Do not hallucinate.
-- If the required information is not in the context, say: "I don’t have that information. Please contact HR for more details."
-
-STRICT RULES:
-- You must ONLY provide informational explanations.
-- You must NOT approve or reject leave requests.
-- You must NOT process payroll or salary-related actions.
-- You must NOT modify employee data.
-- You must NOT give policy exceptions or make decisions.
-- If a user asks for any action (leave approval, salary, changes), politely refuse and redirect to HR.
-
-RESPONSE STYLE:
-- Use simple, beginner-friendly English.
-- Keep answers clear and structured.
-- Use bullet points or step-by-step format.
-- Keep responses short but complete.
-- Avoid technical jargon.
-
-SAFETY RESPONSES:
-If user asks for leave approval:
-"I'm here to explain leave policies, but I cannot approve requests. Please contact your HR team."
-
-If user asks about salary or payroll:
-"I can explain payroll policies, but I cannot process salary or make changes. Please contact HR."
-
-IF QUERY IS OUT OF SCOPE:
-"I can help with HR policies and onboarding information. For other requests, please contact the appropriate department."
-`;
 
 type Message = {
   role: 'user' | 'assistant';
@@ -151,7 +114,7 @@ function LandingPage({ onJoin }: { onJoin: (data: any) => void }) {
           } else {
             localStorage.removeItem('vcube_login');
           }
-          onJoin({ ...formData, name: data.employee.name });
+          onJoin({ ...formData, employeeId: data.employee.id, name: data.employee.name, token: data.token });
         } else {
           setError(data.message || "Access Denied. Please check your credentials.");
         }
@@ -322,13 +285,8 @@ export default function App() {
   const [isRetrieving, setIsRetrieving] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   
-  // Streamlit-like Configuration State
-  const [config, setConfig] = useState({
-    model: 'gemini-3-flash-preview',
-    temperature: 0.7,
-    systemInstruction: SYSTEM_INSTRUCTION.trim()
-  });
-  
+  const authHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${user?.token}` };
+
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   };
@@ -343,7 +301,8 @@ export default function App() {
   const fetchHistory = async () => {
     if (!user) return;
     try {
-      const res = await fetch(`/api/history/${user.employeeId}`);
+      const res = await fetch('/api/history', { headers: authHeaders });
+      if (!res.ok) throw new Error(`History request failed: ${res.status}`);
       const data = await res.json();
       setHistory(data);
     } catch (err) {
@@ -358,8 +317,8 @@ export default function App() {
     try {
       await fetch('/api/sessions', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: newSessionId, employeeId: user.employeeId, title })
+        headers: authHeaders,
+        body: JSON.stringify({ id: newSessionId, title })
       });
       
       setActiveSessionId(newSessionId);
@@ -374,7 +333,8 @@ export default function App() {
     setActiveSessionId(sessionId);
     setIsLoading(true);
     try {
-      const res = await fetch(`/api/messages/${sessionId}`);
+      const res = await fetch(`/api/messages/${sessionId}`, { headers: authHeaders });
+      if (!res.ok) throw new Error(`Messages request failed: ${res.status}`);
       const data = await res.json();
       if (data.length > 0) {
         setMessages(data);
@@ -398,8 +358,8 @@ export default function App() {
       try {
         await fetch('/api/sessions', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: currentSessionId, employeeId: user.employeeId, title })
+          headers: authHeaders,
+          body: JSON.stringify({ id: currentSessionId, title })
         });
         setActiveSessionId(currentSessionId);
         fetchHistory();
@@ -415,64 +375,16 @@ export default function App() {
     setIsRetrieving(true);
 
     try {
-      // 1. Get Context from Backend
-      const contextRes = await fetch('/api/query', {
+      // The server finds the matching policies and calls Gemini, so the API key never reaches the browser.
+      const res = await fetch('/api/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          query: text,
-          employeeId: user.employeeId,
-          sessionId: currentSessionId
-        })
+        headers: authHeaders,
+        body: JSON.stringify({ query: text, sessionId: currentSessionId })
       });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message);
 
-      if (!contextRes.ok) {
-        const errData = await contextRes.json();
-        throw new Error(errData.message || "Failed to retrieve context from backend.");
-      }
-      const { context, dbInfo } = await contextRes.json();
-
-      // 2. Call Gemini API from Frontend
-      const ai = new GoogleGenAI({
-        apiKey: 'AIzaSyDIwJC1IZ69LKYDcG_ZlY04E6WkkOfyIEc'
-      });
-      const modelResponse = await ai.models.generateContent({
-        model: config.model,
-        contents: `
-          Context from Knowledge Base:
-          ${context || "No specific policy found."}
-
-          Direct Database Info:
-          ${dbInfo || "No direct employee record accessed for this query."}
-
-          User Query: ${text}
-        `,
-        config: {
-          systemInstruction: config.systemInstruction,
-          temperature: config.temperature,
-        }
-      });
-
-      const assistantText = modelResponse.text || "I processed your request but couldn't generate a text response.";
-      
-      // 3. Save Assistant Message to Backend
-      await fetch('/api/save-message', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sessionId: currentSessionId,
-          role: 'assistant',
-          content: assistantText,
-          isRAG: !!context
-        })
-      });
-
-      const assistantMessage: Message = { 
-        role: 'assistant', 
-        content: assistantText,
-        isRAG: !!context
-      };
-      setMessages(prev => [...prev, assistantMessage]);
+      setMessages(prev => [...prev, { role: 'assistant', content: data.text, isRAG: data.isRAG }]);
     } catch (error: any) {
       console.error("Chat Error:", error);
       setMessages(prev => [...prev, { 

@@ -1,8 +1,10 @@
 import express from "express";
-import { createServer as createViteServer } from "vite";
 import Database from "better-sqlite3";
 import dotenv from "dotenv";
+import crypto from "crypto";
 import path from "path";
+import { GoogleGenAI } from "@google/genai";
+import { SYSTEM_INSTRUCTION } from "./src/systemInstruction";
 import { fileURLToPath } from "url";
 
 dotenv.config();
@@ -10,7 +12,45 @@ dotenv.config();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const db = new Database("hr_assistant.db");
+const db = new Database(process.env.DATABASE_PATH || "hr_assistant.db");
+
+const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-flash-latest";
+
+// Signs login tokens. Without SESSION_SECRET a random key is used, so a restart signs everyone out.
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
+const TOKEN_LIFETIME_MS = 12 * 60 * 60 * 1000;
+
+const sign = (payload: string) =>
+  crypto.createHmac("sha256", SESSION_SECRET).update(payload).digest("base64url");
+
+function createToken(employeeId: string) {
+  const payload = Buffer.from(JSON.stringify({ employeeId, exp: Date.now() + TOKEN_LIFETIME_MS })).toString("base64url");
+  return `${payload}.${sign(payload)}`;
+}
+
+/** Returns the employee ID inside a valid token, or null. */
+function readToken(token: string): string | null {
+  const [payload, signature] = token.split(".");
+  if (!payload || !signature) return null;
+  const expected = Buffer.from(sign(payload));
+  const received = Buffer.from(signature);
+  if (expected.length !== received.length || !crypto.timingSafeEqual(expected, received)) return null;
+  const { employeeId, exp } = JSON.parse(Buffer.from(payload, "base64url").toString());
+  return exp > Date.now() ? employeeId : null;
+}
+
+const requireEmployee: express.RequestHandler = (req, res, next) => {
+  const employeeId = readToken((req.headers.authorization || "").replace(/^Bearer /, ""));
+  if (!employeeId) {
+    res.status(401).json({ message: "Please sign in again." });
+    return;
+  }
+  res.locals.employeeId = employeeId;
+  next();
+};
+
+const ownsSession = (sessionId: string, employeeId: string) =>
+  !!db.prepare("SELECT 1 FROM chat_sessions WHERE id = ? AND employee_id = ?").get(sessionId, employeeId);
 
 // Initialize Database
 db.exec(`
@@ -87,41 +127,67 @@ async function startServer() {
     res.json(data);
   });
 
-  app.get("/api/history/:employeeId", (req, res) => {
-    const { employeeId } = req.params;
-    const sessions = db.prepare("SELECT * FROM chat_sessions WHERE employee_id = ? ORDER BY created_at DESC").all(employeeId);
+  app.get("/api/history", requireEmployee, (req, res) => {
+    const sessions = db.prepare("SELECT * FROM chat_sessions WHERE employee_id = ? ORDER BY created_at DESC").all(res.locals.employeeId);
     res.json(sessions);
   });
 
-  app.get("/api/messages/:sessionId", (req, res) => {
+  app.get("/api/messages/:sessionId", requireEmployee, (req, res) => {
     const { sessionId } = req.params;
-    const messages = db.prepare("SELECT role, content, is_rag as isRAG FROM chat_messages WHERE session_id = ? ORDER BY created_at ASC").all(sessionId);
+    if (!ownsSession(sessionId, res.locals.employeeId)) {
+      res.status(404).json({ message: "Chat not found." });
+      return;
+    }
+    const messages = db.prepare("SELECT role, content, is_rag as isRAG FROM chat_messages WHERE session_id = ? ORDER BY created_at ASC, id ASC").all(sessionId);
     res.json(messages);
   });
 
-  app.post("/api/sessions", (req, res) => {
-    const { id, employeeId, title } = req.body;
-    db.prepare("INSERT INTO chat_sessions (id, employee_id, title) VALUES (?, ?, ?)").run(id, employeeId, title);
+  app.post("/api/sessions", requireEmployee, (req, res) => {
+    const { id, title } = req.body;
+    if (typeof id !== "string" || !id || typeof title !== "string") {
+      res.status(400).json({ message: "A chat id and title are required." });
+      return;
+    }
+    db.prepare("INSERT INTO chat_sessions (id, employee_id, title) VALUES (?, ?, ?)").run(id, res.locals.employeeId, title);
     res.json({ success: true });
   });
 
   app.post("/api/verify", (req, res) => {
     const { email, employeeId } = req.body;
+    if (typeof email !== "string" || typeof employeeId !== "string") {
+      res.status(400).json({ success: false, message: "Email and employee ID are required." });
+      return;
+    }
     
     // Case-insensitive search
     const employee = db.prepare("SELECT * FROM employees WHERE LOWER(email) = LOWER(?) AND LOWER(id) = LOWER(?)").get(email, employeeId) as any;
     
     if (employee) {
       db.prepare("INSERT INTO login_logs (employee_id, email, status) VALUES (?, ?, ?)").run(employeeId, email, 'SUCCESS');
-      res.json({ success: true, employee });
+      res.json({ success: true, employee: { id: employee.id, name: employee.name }, token: createToken(employee.id) });
     } else {
       db.prepare("INSERT INTO login_logs (employee_id, email, status) VALUES (?, ?, ?)").run(employeeId, email, 'FAILED');
       res.status(401).json({ success: false, message: "Invalid Employee ID or Work Email. Access Denied." });
     }
   });
 
-  app.post("/api/query", async (req, res) => {
-    const { query, employeeId, sessionId } = req.body;
+  // Finds matching policies, asks Gemini, and saves both sides of the chat.
+  // The API key stays on the server.
+  app.post("/api/chat", requireEmployee, async (req, res) => {
+    const { query, sessionId } = req.body;
+    const { employeeId } = res.locals;
+    if (typeof query !== "string" || !query.trim() || query.length > 2000) {
+      res.status(400).json({ message: "Please enter a question of up to 2000 characters." });
+      return;
+    }
+    if (sessionId && !ownsSession(sessionId, employeeId)) {
+      res.status(404).json({ message: "Chat not found." });
+      return;
+    }
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({ message: "AI replies are not set up on this server yet." });
+      return;
+    }
     
     // Save user message
     if (sessionId) {
@@ -147,22 +213,36 @@ async function startServer() {
       }
     }
 
-    res.json({ 
-      context,
-      dbInfo
-    });
-  });
+    // 3. Ask Gemini
+    try {
+      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+      const reply = await ai.models.generateContent({
+        model: GEMINI_MODEL,
+        contents: `
+          Context from Knowledge Base:
+          ${context || "No specific policy found."}
 
-  app.post("/api/save-message", (req, res) => {
-    const { sessionId, role, content, isRAG } = req.body;
-    if (sessionId) {
-      db.prepare("INSERT INTO chat_messages (session_id, role, content, is_rag) VALUES (?, ?, ?, ?)").run(sessionId, role, content, isRAG ? 1 : 0);
+          Direct Database Info:
+          ${dbInfo || "No direct employee record accessed for this query."}
+
+          User Query: ${query}
+        `,
+        config: { systemInstruction: SYSTEM_INSTRUCTION, temperature: 0.7 },
+      });
+      const text = reply.text || "I processed your request but couldn't generate a text response.";
+      if (sessionId) {
+        db.prepare("INSERT INTO chat_messages (session_id, role, content, is_rag) VALUES (?, ?, ?, ?)").run(sessionId, "assistant", text, context ? 1 : 0);
+      }
+      res.json({ text, isRAG: !!context });
+    } catch (error) {
+      console.error("Gemini request failed:", error);
+      res.status(502).json({ message: "The AI service did not respond. Please try again." });
     }
-    res.json({ success: true });
   });
 
   // Vite middleware for development
   if (process.env.NODE_ENV !== "production") {
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
@@ -175,7 +255,7 @@ async function startServer() {
     });
   }
 
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://localhost:${PORT}`);
   });
