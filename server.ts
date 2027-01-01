@@ -4,6 +4,7 @@ import dotenv from "dotenv";
 import crypto from "crypto";
 import path from "path";
 import { GoogleGenAI } from "@google/genai";
+import { findPolicies, KNOWLEDGE_BASE } from "./src/knowledgeBase";
 import { SYSTEM_INSTRUCTION } from "./src/systemInstruction";
 import { fileURLToPath } from "url";
 
@@ -54,12 +55,6 @@ const ownsSession = (sessionId: string, employeeId: string) =>
 
 // Initialize Database
 db.exec(`
-  CREATE TABLE IF NOT EXISTS knowledge_base (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    content TEXT NOT NULL,
-    category TEXT NOT NULL
-  );
-
   CREATE TABLE IF NOT EXISTS employees (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -94,22 +89,6 @@ db.exec(`
   );
 `);
 
-// Seed Knowledge Base if empty
-const count = db.prepare("SELECT COUNT(*) as count FROM knowledge_base").get() as { count: number };
-if (count.count === 0) {
-  const insert = db.prepare("INSERT INTO knowledge_base (content, category) VALUES (?, ?)");
-  const policies = [
-    ["V Cube employees are entitled to 20 days of paid annual leave per year.", "Leave"],
-    ["Sick leave requires a medical certificate for absences longer than 2 days.", "Leave"],
-    ["Office hours are from 9:00 AM to 6:00 PM, Monday to Friday.", "Attendance"],
-    ["Remote work is allowed up to 2 days a week with manager approval.", "Attendance"],
-    ["Health insurance coverage includes dental and vision for all full-time employees.", "Benefits"],
-    ["The annual performance bonus is distributed in March based on previous year results.", "Payroll"],
-    ["Onboarding at V Cube takes 5 days and includes IT setup and HR orientation.", "Onboarding"]
-  ];
-  policies.forEach(p => insert.run(p[0], p[1]));
-}
-
 // Seed Employees
 const insertEmp = db.prepare("REPLACE INTO employees (id, name, email, salary, joining_date) VALUES (?, ?, ?, ?, ?)");
 insertEmp.run("VC-1001", "John Doe", "john.doe@vcube.com", 98000, "2021-02-07");
@@ -117,9 +96,29 @@ insertEmp.run("VC-1002", "Jane Smith", "jane.smith@vcube.com", 105000, "2020-11-
 insertEmp.run("VC-1003", "Vaishu", "vaishu@vcube.com", 120000, "2023-01-01");
 insertEmp.run("VC-1004", "Vaishnavi", "vaishnavi@vcube.com", 120000, "2023-01-01");
 
+// Slows down guessing: 20 sign-in attempts per visitor every 15 minutes
+const attempts = new Map<string, { count: number; resetAt: number }>();
+const limitSignIns: express.RequestHandler = (req, res, next) => {
+  const now = Date.now(), key = req.ip || "unknown";
+  if (attempts.size > 5000) attempts.clear();
+  const entry = attempts.get(key);
+  if (!entry || entry.resetAt < now) attempts.set(key, { count: 1, resetAt: now + 15 * 60 * 1000 });
+  else if (++entry.count > 20) {
+    res.status(429).json({ success: false, message: "Too many sign-in attempts. Please wait 15 minutes." });
+    return;
+  }
+  next();
+};
+
 async function startServer() {
   const app = express();
-  app.use(express.json());
+  app.set("trust proxy", 1);
+  app.disable("x-powered-by");
+  app.use((req, res, next) => {
+    res.set({ "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin" });
+    next();
+  });
+  app.use(express.json({ limit: "20kb" }));
 
   // The host checks this before sending visitors to a new version.
   app.get("/api/health", (req, res) => {
@@ -129,8 +128,7 @@ async function startServer() {
 
   // API Routes
   app.get("/api/knowledge", (req, res) => {
-    const data = db.prepare("SELECT * FROM knowledge_base").all();
-    res.json(data);
+    res.json(KNOWLEDGE_BASE);
   });
 
   app.get("/api/history", requireEmployee, (req, res) => {
@@ -150,7 +148,7 @@ async function startServer() {
 
   app.post("/api/sessions", requireEmployee, (req, res) => {
     const { id, title } = req.body;
-    if (typeof id !== "string" || !id || typeof title !== "string") {
+    if (typeof id !== "string" || !id || id.length > 64 || typeof title !== "string" || title.length > 200 || db.prepare("SELECT 1 FROM chat_sessions WHERE id = ?").get(id)) {
       res.status(400).json({ message: "A chat id and title are required." });
       return;
     }
@@ -158,7 +156,7 @@ async function startServer() {
     res.json({ success: true });
   });
 
-  app.post("/api/verify", (req, res) => {
+  app.post("/api/verify", limitSignIns, (req, res) => {
     const { email, employeeId } = req.body;
     if (typeof email !== "string" || typeof employeeId !== "string") {
       res.status(400).json({ success: false, message: "Email and employee ID are required." });
@@ -190,41 +188,34 @@ async function startServer() {
       res.status(404).json({ message: "Chat not found." });
       return;
     }
-    if (!process.env.GEMINI_API_KEY) {
-      res.status(503).json({ message: "AI replies are not set up on this server yet." });
-      return;
-    }
-    
     // Save user message
     if (sessionId) {
       db.prepare("INSERT INTO chat_messages (session_id, role, content) VALUES (?, ?, ?)").run(sessionId, 'user', query);
     }
     
-    // 1. Simple Retrieval (Simulating Vector DB search)
-    const searchTerms = query.split(' ').filter((t: string) => t.length > 3);
-    let context = "";
-    if (searchTerms.length > 0) {
-      const placeholders = searchTerms.map(() => "content LIKE ?").join(" OR ");
-      const results = db.prepare(`SELECT content FROM knowledge_base WHERE ${placeholders} LIMIT 3`)
-        .all(searchTerms.map((t: string) => `%${t}%`)) as { content: string }[];
-      context = results.map(r => r.content).join("\n");
-    }
+    // 1. Find matching policies
+    const policies = findPolicies(query);
+    const context = policies.map((doc) => `[Source: ${doc.title}]\n${doc.content}`).join("\n\n");
+    const sources = policies.map((doc) => doc.title.replace(/^V Cube /, ""));
 
-    // 2. Database Action (SQLite)
-    let dbInfo = "";
+    // 2. The signed-in employee's own record, only when they ask for it
+    let dbInfo = "", ownRecord = "";
     if (query.toLowerCase().includes("salary") || query.toLowerCase().includes("my details") || query.toLowerCase().includes("joining")) {
       const emp = db.prepare("SELECT * FROM employees WHERE id = ?").get(employeeId) as any;
       if (emp) {
+        ownRecord = `Your record:\n\n- Name: ${emp.name}\n- Salary: $${emp.salary.toLocaleString("en-US")} a year\n- Joined: ${emp.joining_date}`;
         dbInfo = `Employee Data Found: Name: ${emp.name}, Salary: ${emp.salary} USD, Joined: ${emp.joining_date}`;
       }
     }
 
-    // 3. Ask Gemini
-    try {
-      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-      const reply = await ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: `
+    // 3. Ask Gemini. Without a key, or if it fails, show the matching policy text itself.
+    let text = "";
+    if (process.env.GEMINI_API_KEY) {
+      try {
+        const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+        const reply = await ai.models.generateContent({
+          model: GEMINI_MODEL,
+          contents: `
           Context from Knowledge Base:
           ${context || "No specific policy found."}
 
@@ -233,17 +224,20 @@ async function startServer() {
 
           User Query: ${query}
         `,
-        config: { systemInstruction: SYSTEM_INSTRUCTION, temperature: 0.7 },
-      });
-      const text = reply.text || "I processed your request but couldn't generate a text response.";
-      if (sessionId) {
-        db.prepare("INSERT INTO chat_messages (session_id, role, content, is_rag) VALUES (?, ?, ?, ?)").run(sessionId, "assistant", text, context ? 1 : 0);
+          config: { systemInstruction: SYSTEM_INSTRUCTION, temperature: 0.7, httpOptions: { timeout: 20000 } },
+        });
+        text = reply.text || "";
+      } catch (error) {
+        console.error("Gemini request failed:", error instanceof Error ? error.message : error);
       }
-      res.json({ text, isRAG: !!context });
-    } catch (error) {
-      console.error("Gemini request failed:", error);
-      res.status(502).json({ message: "The AI service did not respond. Please try again." });
     }
+    const byAi = !!text;
+    text ||= ownRecord || policies.map((doc) => `**${doc.title}**\n\n${doc.content}`).join("\n\n")
+      || "I couldn't find that in the company policies. Please email HR at hr-support@vcube.com or visit the HR desk on the 4th floor.";
+    if (sessionId) {
+      db.prepare("INSERT INTO chat_messages (session_id, role, content, is_rag) VALUES (?, ?, ?, ?)").run(sessionId, "assistant", text, context ? 1 : 0);
+    }
+    res.json({ text, isRAG: !!context, sources: ownRecord && !byAi ? [] : sources, byAi });
   });
 
   // Vite middleware for development

@@ -1,592 +1,248 @@
-/**
- * @license
- * SPDX-License-Identifier: Apache-2.0
- */
-
-import { useState, useRef, useEffect } from 'react';
-import { 
-  BookOpen, 
-  Calendar, 
-  Clock, 
-  Gift, 
-  Send, 
-  User, 
-  Bot, 
-  ChevronRight,
-  Info,
-  AlertCircle,
-  Database,
-  Search,
-  CheckCircle2,
-  Star,
-  LogOut,
-  ArrowRight,
-  History,
-  Plus,
-  MessageSquare,
-  Save,
-  Globe
-} from 'lucide-react';
-import { motion, AnimatePresence } from 'motion/react';
+import { useEffect, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
+import { ArrowUp, FileText, LogOut, Menu, Plus, X } from 'lucide-react';
 import Markdown from 'react-markdown';
-import { clsx, type ClassValue } from 'clsx';
-import { twMerge } from 'tailwind-merge';
+import { Cube, CubeLoader, TOPICS } from './Cube';
 
-// Utility for tailwind classes
-function cn(...inputs: ClassValue[]) {
-  return twMerge(clsx(inputs));
+type User = { employeeId: string; name: string; email: string; token: string };
+type Session = { id: string; title: string };
+type Message = { role: 'user' | 'assistant'; content: string; sources?: string[]; isRAG?: boolean | number; failed?: boolean };
+
+const SAMPLE_PEOPLE = [
+  { name: 'Vaishnavi', email: 'vaishnavi@vcube.com', employeeId: 'VC-1004' },
+  { name: 'John', email: 'john.doe@vcube.com', employeeId: 'VC-1001' }
+];
+
+class ApiError extends Error {
+  constructor(message: string, public status = 0) { super(message); }
 }
 
-const COUNTRY_CODES = [
-  { code: '+1', country: 'USA' },
-  { code: '+44', country: 'UK' },
-  { code: '+91', country: 'India' },
-  { code: '+61', country: 'Australia' },
-  { code: '+81', country: 'Japan' },
-  { code: '+49', country: 'Germany' },
-  { code: '+33', country: 'France' },
-  { code: '+971', country: 'UAE' },
-];
+/** Calls the server and turns every failure into a message a person can act on. */
+async function api<T>(path: string, token?: string, body?: unknown): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method: body ? 'POST' : 'GET',
+      headers: { 'Content-Type': 'application/json', ...(token && { Authorization: `Bearer ${token}` }) },
+      body: body ? JSON.stringify(body) : undefined
+    });
+  } catch {
+    throw new ApiError("Can't reach the HR server. Check your connection and try again.");
+  }
+  const data = await response.json().catch(() => null);
+  if (!data) throw new ApiError('The HR server is starting up or offline. Please try again in a minute.', response.status);
+  if (!response.ok) throw new ApiError(data.message || 'Something went wrong. Please try again.', response.status);
+  return data;
+}
 
-type Message = {
-  role: 'user' | 'assistant';
-  content: string;
-  isRAG?: boolean;
-};
+function Logo() {
+  return (
+    <span className="flex items-center gap-2.5 font-display text-xl font-bold tracking-tight text-ink">
+      <svg viewBox="0 0 32 32" className="h-8 w-8" aria-hidden><path d="M16 2l13 7-13 7L3 9z" fill="#ff7f50" /><path d="M3 9l13 7v14L3 23z" fill="#007380" /><path d="M29 9l-13 7v14l13-7z" fill="#06343b" /></svg>
+      V Cube
+    </span>
+  );
+}
 
-const QUICK_TOPICS = [
-  { id: 'onboarding', label: 'Onboarding Process', icon: BookOpen, query: 'Explain the onboarding process step-by-step' },
-  { id: 'leave', label: 'Leave Policies', icon: Calendar, query: 'Explain the leave policies clearly' },
-  { id: 'attendance', label: 'Attendance Rules', icon: Clock, query: 'What are the attendance rules?' },
-  { id: 'benefits', label: 'Employee Benefits', icon: Gift, query: 'Describe the employee benefits' },
-];
+function SignIn({ onSignIn }: { onSignIn: (user: User) => void }) {
+  const [email, setEmail] = useState('');
+  const [employeeId, setEmployeeId] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [face, setFace] = useState(0);
 
-function LandingPage({ onJoin }: { onJoin: (data: any) => void }) {
-  const [formData, setFormData] = useState({
-    email: '',
-    employeeId: '',
-    rememberMe: false
-  });
-  const [error, setError] = useState<string | null>(null);
-  const [isVerifying, setIsVerifying] = useState(false);
-
-  useEffect(() => {
-    const saved = localStorage.getItem('vcube_login');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        setFormData(prev => ({ 
-          ...prev, 
-          email: parsed.email || '', 
-          employeeId: parsed.employeeId || '', 
-          rememberMe: true 
-        }));
-      } catch (e) {
-        console.error("Failed to parse saved login", e);
-      }
+  const signIn = async (event: FormEvent) => {
+    event.preventDefault();
+    setError('');
+    setBusy(true);
+    try {
+      const data = await api<{ employee: { id: string; name: string }; token: string }>('/api/verify', undefined, { email: email.trim(), employeeId: employeeId.trim() });
+      onSignIn({ employeeId: data.employee.id, name: data.employee.name, email: email.trim(), token: data.token });
+    } catch (problem) {
+      setError((problem as Error).message);
+      setBusy(false);
     }
-  }, []);
+  };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setIsVerifying(true);
+  const field = 'mt-2 w-full rounded-xl border-2 border-line bg-white px-4 py-3.5 text-lg text-ink transition-colors focus:border-sea focus:outline-none';
+  return (
+    <main className="mx-auto grid min-h-dvh max-w-7xl content-center gap-12 overflow-hidden px-5 py-8 sm:px-10 lg:grid-cols-[1.25fr_1fr] lg:items-center lg:gap-20">
+      <div>
+        <Logo />
+        <h1 className="mt-8 text-4xl font-bold leading-[1.05] sm:text-6xl">Ask HR anything, any time</h1>
+        <p className="mt-5 max-w-lg text-lg leading-relaxed">Questions about leave, working hours, benefits or your first week get an answer from the company policies.</p>
+        <div className="mt-16 flex justify-center lg:mt-20 lg:justify-start lg:pl-16">
+          <Cube size="clamp(11rem, 24vw, 17rem)" face={face} onFace={setFace} />
+        </div>
+      </div>
 
-    if (formData.email && formData.employeeId) {
-      try {
-        const res = await fetch('/api/verify', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            email: formData.email,
-            employeeId: formData.employeeId
-          })
-        });
+      <div className="rounded-3xl bg-white p-6 sm:p-9">
+        <h2 className="text-2xl font-bold">Sign in</h2>
+        <form onSubmit={signIn} className="mt-6 space-y-5">
+          <label className="block font-semibold text-ink">Work email
+            <input type="email" required autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} className={field} />
+          </label>
+          <label className="block font-semibold text-ink">Employee ID
+            <input type="text" required autoComplete="off" value={employeeId} onChange={(e) => setEmployeeId(e.target.value)} className={field} />
+          </label>
+          {error && <p role="alert" key={error} className="shake rounded-xl bg-rose px-4 py-3 font-medium text-ink">{error}</p>}
+          <button disabled={busy} className="flex w-full items-center justify-center gap-3 rounded-xl bg-sea py-4 text-lg font-bold text-white transition-colors hover:bg-ink disabled:opacity-80">
+            {busy ? <><CubeLoader /> Signing in…</> : 'Sign in'}
+          </button>
+        </form>
+        <div className="mt-7 border-t-2 border-line pt-6">
+          <p>This is a demo with made-up employees. Fill in the form as:</p>
+          <div className="mt-3 flex flex-wrap gap-3">
+            {SAMPLE_PEOPLE.map((person) => (
+              <button key={person.employeeId} type="button" onClick={() => { setEmail(person.email); setEmployeeId(person.employeeId); setError(''); }} className="topic rounded-full bg-sun px-5 py-2.5 font-bold text-ink">
+                {person.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    </main>
+  );
+}
 
-        const data = await res.json();
+function Chat({ user, onSignOut }: { user: User; onSignOut: () => void }) {
+  const [sessions, setSessions] = useState<Session[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [input, setInput] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [face, setFace] = useState(0);
+  const end = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLInputElement>(null);
 
-        if (res.ok && data.success) {
-          if (formData.rememberMe) {
-            localStorage.setItem('vcube_login', JSON.stringify({
-              email: formData.email,
-              employeeId: formData.employeeId
-            }));
-          } else {
-            localStorage.removeItem('vcube_login');
-          }
-          onJoin({ ...formData, employeeId: data.employee.id, name: data.employee.name, token: data.token });
-        } else {
-          setError(data.message || "Access Denied. Please check your credentials.");
-        }
-      } catch (err) {
-        setError("Network error. Please try again later.");
-      } finally {
-        setIsVerifying(false);
+  const loadSessions = () => api<Session[]>('/api/history', user.token).then(setSessions).catch(() => {});
+  useEffect(() => { void loadSessions(); }, []);
+  useEffect(() => { end.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }); }, [messages, busy]);
+
+  const showError = (problem: unknown) => {
+    if ((problem as ApiError).status === 401) return onSignOut();
+    setMessages((all) => [...all, { role: 'assistant', content: (problem as Error).message, failed: true }]);
+  };
+
+  const newChat = () => {
+    setActiveId(null);
+    setMessages([]);
+    setMenuOpen(false);
+    box.current?.focus();
+  };
+
+  const openChat = async (id: string) => {
+    setMenuOpen(false);
+    setActiveId(id);
+    try {
+      setMessages(await api<Message[]>(`/api/messages/${id}`, user.token));
+    } catch (problem) {
+      setMessages([]);
+      showError(problem);
+    }
+  };
+
+  const ask = async (question: string) => {
+    const query = question.trim();
+    if (!query || busy) return;
+    setInput('');
+    setBusy(true);
+    setMessages((all) => [...all, { role: 'user', content: query }]);
+    try {
+      let sessionId = activeId;
+      if (!sessionId) {
+        sessionId = crypto.randomUUID();
+        await api('/api/sessions', user.token, { id: sessionId, title: query.slice(0, 60) });
+        setActiveId(sessionId);
+        void loadSessions();
       }
+      const reply = await api<{ text: string; sources: string[] }>('/api/chat', user.token, { query, sessionId });
+      setMessages((all) => [...all, { role: 'assistant', content: reply.text, sources: reply.sources }]);
+    } catch (problem) {
+      showError(problem);
+    } finally {
+      setBusy(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-[#1a4d33] flex flex-col lg:flex-row overflow-hidden font-sans selection:bg-emerald-100">
-      {/* Left Side: Branding & Info */}
-      <div className="lg:w-3/5 p-8 lg:p-20 flex flex-col justify-center relative">
-        {/* Background Decoration */}
-        <div className="absolute top-0 right-0 w-full h-full bg-gradient-to-br from-emerald-500/10 to-transparent pointer-events-none" />
-        
-        <motion.div 
-          initial={{ opacity: 0, x: -20 }}
-          animate={{ opacity: 1, x: 0 }}
-          transition={{ duration: 0.6 }}
-          className="relative z-10"
-        >
-          <div className="flex items-center gap-2 mb-12">
-            <div className="w-10 h-10 bg-white rounded-lg flex items-center justify-center text-[#1a4d33]">
-              <Database size={24} />
-            </div>
-            <span className="text-3xl font-bold text-white tracking-tighter">V Cube</span>
-          </div>
+    <div className="flex h-dvh overflow-hidden">
+      {menuOpen && <button aria-label="Close menu" onClick={() => setMenuOpen(false)} className="fixed inset-0 z-20 bg-ink/50 lg:hidden" />}
+      <aside className={`${menuOpen ? 'translate-x-0' : 'invisible -translate-x-full'} fixed inset-y-0 left-0 z-30 flex w-72 flex-col bg-white transition-[transform,visibility] duration-300 lg:visible lg:static lg:translate-x-0`}>
+        <div className="flex items-center justify-between p-5"><Logo />
+          <button onClick={() => setMenuOpen(false)} aria-label="Close menu" className="grid h-11 w-11 place-items-center text-ink lg:hidden"><X /></button>
+        </div>
+        <div className="px-5">
+          <button onClick={newChat} className="flex w-full items-center justify-center gap-2 rounded-xl bg-tang py-3.5 font-bold text-ink transition-transform hover:-translate-y-0.5"><Plus size={20} /> New chat</button>
+        </div>
+        <nav aria-label="Saved chats" className="mt-5 flex-1 space-y-1 overflow-y-auto px-3">
+          {sessions.length === 0 && <p className="px-3 py-2">Your chats will be saved here.</p>}
+          {sessions.map((session) => (
+            <button key={session.id} onClick={() => openChat(session.id)} aria-current={session.id === activeId ? 'true' : undefined} className="block w-full truncate rounded-xl px-3 py-3 text-left text-ink transition-colors hover:bg-mist aria-[current]:bg-mist aria-[current]:font-bold">
+              {session.title}
+            </button>
+          ))}
+        </nav>
+        <div className="flex items-center gap-3 border-t-2 border-line p-5">
+          <div className="min-w-0 flex-1"><p className="truncate font-bold text-ink">{user.name}</p><p className="truncate text-sm">{user.employeeId}</p></div>
+          <button onClick={onSignOut} className="flex items-center gap-2 rounded-lg px-3 py-2.5 font-semibold text-ink hover:bg-mist"><LogOut size={18} /> Sign out</button>
+        </div>
+      </aside>
 
-          <h1 className="text-4xl lg:text-7xl font-bold text-white leading-[1.1] mb-8">
-            V Cube <br />
-            <span className="text-emerald-400">Next-Gen</span> <br />
-            HR Assistant
-          </h1>
+      <main className="flex min-w-0 flex-1 flex-col">
+        <header className="flex items-center gap-2 px-3 py-3 lg:hidden">
+          <button onClick={() => setMenuOpen(true)} aria-label="Open menu" className="grid h-11 w-11 place-items-center text-ink"><Menu /></button><Logo />
+        </header>
 
-          <ul className="space-y-6 mb-12">
-            {[
-              "Powered by V Cube's intelligent automation framework.",
-              "Access company policies and onboarding instantly.",
-              "Secure, RAG-driven responses from internal docs.",
-              "24/7 employee support at your fingertips."
-            ].map((item, i) => (
-              <motion.li 
-                key={i}
-                initial={{ opacity: 0, x: -10 }}
-                animate={{ opacity: 1, x: 0 }}
-                transition={{ delay: 0.4 + (i * 0.1) }}
-                className="flex items-center gap-4 text-white text-lg lg:text-xl font-medium"
-              >
-                <div className="bg-emerald-500 rounded-full p-1">
-                  <CheckCircle2 className="text-white" size={20} />
-                </div>
-                {item}
-              </motion.li>
-            ))}
-          </ul>
-        </motion.div>
-      </div>
-
-      {/* Right Side: Form Card */}
-      <div className="lg:w-2/5 p-8 flex items-center justify-center bg-emerald-500/5 relative">
-        <div className="absolute top-0 left-0 w-full h-full lg:skew-x-[-10deg] lg:origin-top-left bg-white/5 pointer-events-none" />
-        
-        <motion.div 
-          initial={{ opacity: 0, scale: 0.95 }}
-          animate={{ opacity: 1, scale: 1 }}
-          transition={{ duration: 0.5, delay: 0.2 }}
-          className="w-full max-w-md bg-white rounded-3xl shadow-2xl p-10 relative z-10"
-        >
-          <h2 className="text-2xl font-bold text-slate-900 mb-8 text-center">Access HR Assistant</h2>
-          
-          {error && (
-            <motion.div 
-              initial={{ opacity: 0, y: -10 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="mb-6 p-4 bg-red-50 border border-red-100 text-red-600 rounded-xl text-xs flex items-center gap-3"
-            >
-              <AlertCircle size={16} />
-              {error}
-            </motion.div>
-          )}
-
-          <form onSubmit={handleSubmit} className="space-y-6">
-            <div className="p-4 bg-emerald-50 border border-emerald-100 rounded-xl">
-              <p className="text-[10px] font-bold text-emerald-800 uppercase mb-2 flex items-center gap-1">
-                <Info size={12} /> Test Credentials (Database)
-              </p>
-              <div className="grid grid-cols-2 gap-2 text-[10px] text-emerald-700">
-                <div><span className="font-bold">Email:</span> vaishu@vcube.com</div>
-                <div><span className="font-bold">ID:</span> VC-1003</div>
-                <div><span className="font-bold">Email:</span> vaishnavi@vcube.com</div>
-                <div><span className="font-bold">ID:</span> VC-1004</div>
+        <div className="flex-1 overflow-y-auto px-4 sm:px-8" aria-live="polite">
+          {messages.length === 0 && !busy ? (
+            <div className="mx-auto flex min-h-full max-w-4xl flex-col items-center justify-center gap-8 py-8">
+              <Cube size="clamp(7.5rem, 20vh, 11rem)" face={face} />
+              <h1 className="text-center text-3xl font-bold sm:text-5xl">What do you need, {user.name.split(' ')[0]}?</h1>
+              <div className="grid w-full grid-cols-2 gap-3 sm:grid-cols-3">
+                {TOPICS.map(({ label, query, color, icon: Icon }, i) => (
+                  <button key={label} onClick={() => ask(query)} onPointerEnter={() => setFace(i)} onFocus={() => setFace(i)} style={{ background: color }} className="topic rounded-2xl p-4 text-left text-ink sm:p-5">
+                    <Icon size={26} aria-hidden /><span className="mt-3 block font-display text-lg font-bold tracking-tight">{label}</span><span className="mt-1 block leading-snug">{query}</span>
+                  </button>
+                ))}
               </div>
             </div>
-
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 mb-2">Work Email Address*</label>
-              <input 
-                type="email" 
-                required
-                placeholder="Enter your work email"
-                value={formData.email}
-                onChange={e => setFormData({...formData, email: e.target.value})}
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-4 text-slate-900 focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 mb-2">Employee ID Number*</label>
-              <input 
-                type="text" 
-                required
-                placeholder="Enter your Employee ID"
-                value={formData.employeeId}
-                onChange={e => setFormData({...formData, employeeId: e.target.value})}
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-4 text-slate-900 focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all outline-none"
-              />
-            </div>
-
-            <div className="flex items-center gap-2">
-              <input 
-                type="checkbox" 
-                id="rememberMe"
-                checked={formData.rememberMe}
-                onChange={e => setFormData({...formData, rememberMe: e.target.checked})}
-                className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-              />
-              <label htmlFor="rememberMe" className="text-sm text-slate-600 cursor-pointer">Save my login details</label>
-            </div>
-
-            <p className="text-[10px] text-slate-400 leading-tight">
-              By providing your information, you hereby consent to the V Cube <span className="text-emerald-600 underline cursor-pointer">Cookie Policy</span> and <span className="text-emerald-600 underline cursor-pointer">Privacy Policy</span>.
-            </p>
-
-            <button 
-              type="submit"
-              disabled={isVerifying}
-              className="w-full bg-[#1a4d33] hover:bg-[#143d28] text-white font-bold py-5 rounded-xl transition-all shadow-lg shadow-emerald-900/20 flex items-center justify-center gap-2 group disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {isVerifying ? (
-                <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+          ) : (
+            <div className="mx-auto max-w-3xl space-y-6 py-8">
+              {messages.map((message, i) => message.role === 'user' ? (
+                <p key={i} className="message ml-auto w-fit max-w-[85%] break-words rounded-3xl rounded-br-md bg-ink px-5 py-3.5 text-lg text-white">{message.content}</p>
               ) : (
-                <>
-                  <Save size={18} className="group-hover:scale-110 transition-transform" />
-                  Start Chatting & Save
-                  <ArrowRight size={18} className="group-hover:translate-x-1 transition-transform" />
-                </>
-              )}
-            </button>
-          </form>
-        </motion.div>
-      </div>
+                <div key={i} className="message max-w-[92%]">
+                  <div className={`answer w-fit max-w-full break-words rounded-3xl rounded-bl-md px-5 py-4 text-lg leading-relaxed text-ink sm:px-7 sm:py-5 ${message.failed ? 'bg-rose' : 'bg-white'}`}>
+                    <Markdown>{message.content}</Markdown>
+                  </div>
+                  {!!message.sources?.length && (
+                    <ul className="mt-3 flex flex-wrap gap-2" aria-label="Policies used">
+                      {message.sources.map((source) => <li key={source} className="policy flex items-center gap-2 rounded-full bg-sun px-4 py-1.5 font-semibold text-ink"><FileText size={16} aria-hidden /> {source}</li>)}
+                    </ul>
+                  )}
+                </div>
+              ))}
+              {busy && <div className="message flex items-center gap-5 px-3 py-2 text-lg"><CubeLoader /> Checking the policies…</div>}
+              <div ref={end} />
+            </div>
+          )}
+        </div>
+
+        <form onSubmit={(e) => { e.preventDefault(); void ask(input); }} className="mx-auto w-full max-w-3xl px-4 pb-5 pt-2">
+          <div className="flex items-center gap-2 rounded-2xl bg-white p-2 ring-2 ring-line focus-within:ring-sea">
+            <input ref={box} value={input} onChange={(e) => setInput(e.target.value)} maxLength={2000} aria-label="Your question" placeholder="Ask about leave, hours, benefits…" className="min-w-0 flex-1 bg-transparent px-4 py-3 text-lg text-ink placeholder:text-body focus:outline-none" />
+            <button disabled={!input.trim() || busy} aria-label="Send" className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-sea text-white transition-colors hover:bg-ink disabled:opacity-40"><ArrowUp /></button>
+          </div>
+          <p className="mt-2 text-center text-sm">For decisions about your own leave or pay, contact HR.</p>
+        </form>
+      </main>
     </div>
   );
 }
 
 export default function App() {
-  const [user, setUser] = useState<any>(null);
-  const [history, setHistory] = useState<any[]>([]);
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<Message[]>([
-    { role: 'assistant', content: "Hello! I'm your V Cube HR Assistant. I'm powered by a RAG engine and a Streamlit-inspired interface. How can I help you today?" }
-  ]);
-  const [input, setInput] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
-  const [isRetrieving, setIsRetrieving] = useState(false);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
-  
-  const authHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${user?.token}` };
-
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  };
-
-  useEffect(() => {
-    if (user) {
-      scrollToBottom();
-      fetchHistory();
-    }
-  }, [messages, user]);
-
-  const fetchHistory = async () => {
-    if (!user) return;
-    try {
-      const res = await fetch('/api/history', { headers: authHeaders });
-      if (!res.ok) throw new Error(`History request failed: ${res.status}`);
-      const data = await res.json();
-      setHistory(data);
-    } catch (err) {
-      console.error("Failed to fetch history", err);
-    }
-  };
-
-  const handleNewChat = async () => {
-    const newSessionId = `session_${Date.now()}`;
-    const title = `Chat ${new Date().toLocaleString()}`;
-    
-    try {
-      await fetch('/api/sessions', {
-        method: 'POST',
-        headers: authHeaders,
-        body: JSON.stringify({ id: newSessionId, title })
-      });
-      
-      setActiveSessionId(newSessionId);
-      setMessages([{ role: 'assistant', content: "New session started. How can I help you?" }]);
-      fetchHistory();
-    } catch (err) {
-      console.error("Failed to create session", err);
-    }
-  };
-
-  const handleSelectSession = async (sessionId: string) => {
-    setActiveSessionId(sessionId);
-    setIsLoading(true);
-    try {
-      const res = await fetch(`/api/messages/${sessionId}`, { headers: authHeaders });
-      if (!res.ok) throw new Error(`Messages request failed: ${res.status}`);
-      const data = await res.json();
-      if (data.length > 0) {
-        setMessages(data);
-      } else {
-        setMessages([{ role: 'assistant', content: "This session has no messages yet." }]);
-      }
-    } catch (err) {
-      console.error("Failed to fetch messages", err);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handleSendMessage = async (text: string = input) => {
-    if (!text.trim() || isLoading) return;
-
-    let currentSessionId = activeSessionId;
-    if (!currentSessionId) {
-      currentSessionId = `session_${Date.now()}`;
-      const title = text.slice(0, 30) + (text.length > 30 ? '...' : '');
-      try {
-        await fetch('/api/sessions', {
-          method: 'POST',
-          headers: authHeaders,
-          body: JSON.stringify({ id: currentSessionId, title })
-        });
-        setActiveSessionId(currentSessionId);
-        fetchHistory();
-      } catch (err) {
-        console.error("Failed to auto-create session", err);
-      }
-    }
-
-    const userMessage: Message = { role: 'user', content: text };
-    setMessages(prev => [...prev, userMessage]);
-    setInput('');
-    setIsLoading(true);
-    setIsRetrieving(true);
-
-    try {
-      // The server finds the matching policies and calls Gemini, so the API key never reaches the browser.
-      const res = await fetch('/api/chat', {
-        method: 'POST',
-        headers: authHeaders,
-        body: JSON.stringify({ query: text, sessionId: currentSessionId })
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message);
-
-      setMessages(prev => [...prev, { role: 'assistant', content: data.text, isRAG: data.isRAG }]);
-    } catch (error: any) {
-      console.error("Chat Error:", error);
-      setMessages(prev => [...prev, { 
-        role: 'assistant', 
-        content: `Error: ${error.message || "I encountered an error connecting to the V Cube backend. Please try again."}` 
-      }]);
-    } finally {
-      setIsLoading(false);
-      setIsRetrieving(false);
-    }
-  };
-
-  if (!user) {
-    return <LandingPage onJoin={(data) => setUser(data)} />;
-  }
-
-  return (
-    <div className="flex h-screen bg-slate-50 text-slate-900 font-sans overflow-hidden">
-      {/* Sidebar: Chat History */}
-      <aside className="w-72 bg-[#1a4d33] text-white flex flex-col shadow-2xl z-20">
-        <div className="p-6 border-b border-white/10">
-          <div className="flex items-center gap-3 mb-6">
-            <div className="w-8 h-8 bg-white rounded-lg flex items-center justify-center text-[#1a4d33]">
-              <Database size={18} />
-            </div>
-            <h1 className="text-xl font-bold tracking-tight">V Cube</h1>
-          </div>
-          
-          <button 
-            onClick={handleNewChat}
-            className="w-full flex items-center justify-center gap-2 py-3 bg-emerald-500 hover:bg-emerald-400 text-white rounded-xl font-bold transition-all shadow-lg shadow-emerald-900/20"
-          >
-            <Plus size={18} /> New Chat
-          </button>
-        </div>
-
-        <div className="flex-1 overflow-y-auto p-4 space-y-2 scrollbar-thin scrollbar-thumb-white/10">
-          <div className="px-2 mb-4">
-            <h3 className="text-[10px] font-bold text-emerald-400 uppercase tracking-widest flex items-center gap-2">
-              <History size={12} /> Chat History
-            </h3>
-          </div>
-          
-          {history.length === 0 ? (
-            <div className="px-4 py-8 text-center">
-              <MessageSquare size={32} className="mx-auto mb-3 opacity-20" />
-              <p className="text-xs text-white/40">No previous chats found</p>
-            </div>
-          ) : (
-            history.map((session) => (
-              <button
-                key={session.id}
-                onClick={() => handleSelectSession(session.id)}
-                className={cn(
-                  "w-full text-left px-4 py-3 rounded-xl text-sm transition-all flex items-center gap-3 group",
-                  activeSessionId === session.id 
-                    ? "bg-white/10 text-white border border-white/10" 
-                    : "text-white/60 hover:bg-white/5 hover:text-white"
-                )}
-              >
-                <MessageSquare size={16} className={cn(
-                  "shrink-0",
-                  activeSessionId === session.id ? "text-emerald-400" : "text-white/20"
-                )} />
-                <span className="truncate flex-1">{session.title}</span>
-              </button>
-            ))
-          )}
-        </div>
-
-        <div className="p-6 border-t border-white/10 bg-black/10">
-          <div className="flex items-center gap-3 mb-4">
-            <div className="w-10 h-10 bg-emerald-500 rounded-full flex items-center justify-center text-white font-bold shadow-inner">
-              {user.email[0].toUpperCase()}
-            </div>
-            <div className="overflow-hidden">
-              <p className="text-xs font-bold truncate">{user.email}</p>
-              <p className="text-[10px] text-emerald-400 font-mono">ID: {user.employeeId}</p>
-            </div>
-          </div>
-          <button 
-            onClick={() => setUser(null)}
-            className="w-full flex items-center justify-center gap-2 py-2 text-xs font-bold text-red-300 hover:text-red-100 transition-colors border border-red-900/30 hover:bg-red-900/20 rounded-lg"
-          >
-            <LogOut size={14} /> Logout
-          </button>
-        </div>
-      </aside>
-
-      {/* Main Chat Area */}
-      <main className="flex-1 flex flex-col relative">
-        {/* Top Navigation Bar */}
-        <header className="bg-white border-b border-slate-200 px-8 py-4 flex items-center justify-between shadow-sm">
-          <div className="flex items-center gap-4">
-            <div className="flex items-center gap-3">
-              <h2 className="text-lg font-bold text-slate-800">
-                {activeSessionId ? history.find(h => h.id === activeSessionId)?.title || 'Current Chat' : 'HR Assistant Chat'}
-              </h2>
-            </div>
-            <div className="flex items-center gap-2 px-2 py-1 bg-emerald-50 text-emerald-700 rounded-md text-[10px] font-bold uppercase tracking-wider border border-emerald-100">
-              <div className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-pulse" />
-              Connected to SQLite
-            </div>
-          </div>
-          <div className="flex items-center gap-4">
-            <div className="hidden md:flex items-center gap-2 px-3 py-1.5 bg-slate-100 rounded-full border border-slate-200 text-[10px] font-bold text-slate-500">
-              <User size={12} /> Verified Employee
-            </div>
-          </div>
-        </header>
-
-        {/* Messages View */}
-        <div className="flex-1 overflow-y-auto p-8 space-y-8 scrollbar-thin scrollbar-thumb-slate-200">
-          <div className="max-w-3xl mx-auto space-y-8">
-            {messages.map((msg, idx) => (
-              <motion.div 
-                key={idx}
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                className={cn(
-                  "flex gap-6",
-                  msg.role === 'user' ? "flex-row-reverse" : ""
-                )}
-              >
-                <div className={cn(
-                  "w-10 h-10 rounded-xl flex items-center justify-center shrink-0 shadow-md",
-                  msg.role === 'user' ? "bg-slate-800 text-white" : "bg-emerald-100 text-[#1a4d33]"
-                )}>
-                  {msg.role === 'user' ? <User size={22} /> : <Bot size={22} />}
-                </div>
-                <div className={cn(
-                  "flex flex-col gap-2 max-w-[80%]",
-                  msg.role === 'user' ? "items-end" : "items-start"
-                )}>
-                  <div className={cn(
-                    "p-6 rounded-3xl text-sm leading-relaxed shadow-sm border",
-                    msg.role === 'user' 
-                      ? "bg-white border-slate-200 text-slate-800 rounded-tr-none" 
-                      : "bg-white border-emerald-100 text-slate-800 rounded-tl-none"
-                  )}>
-                    <div className="markdown-body prose prose-sm max-w-none prose-emerald">
-                      <Markdown>{msg.content}</Markdown>
-                    </div>
-                  </div>
-                  {msg.isRAG && (
-                    <span className="text-[10px] text-emerald-600 font-bold flex items-center gap-1 px-2 tracking-widest uppercase">
-                      <Search size={10} /> Grounded by V Cube Knowledge Base
-                    </span>
-                  )}
-                </div>
-              </motion.div>
-            ))}
-            
-            {isLoading && (
-              <div className="flex gap-6">
-                <div className="w-10 h-10 rounded-xl bg-emerald-100 text-[#1a4d33] flex items-center justify-center shrink-0 animate-pulse">
-                  <Bot size={22} />
-                </div>
-                <div className="bg-white border border-emerald-100 p-6 rounded-3xl rounded-tl-none shadow-sm">
-                  <div className="flex flex-col gap-3">
-                    <div className="flex gap-1.5">
-                      <span className="w-2 h-2 bg-emerald-400 rounded-full animate-bounce [animation-delay:-0.3s]"></span>
-                      <span className="w-2 h-2 bg-emerald-400 rounded-full animate-bounce [animation-delay:-0.15s]"></span>
-                      <span className="w-2 h-2 bg-emerald-400 rounded-full animate-bounce"></span>
-                    </div>
-                    {isRetrieving && (
-                      <span className="text-[10px] text-emerald-500 font-bold animate-pulse tracking-widest uppercase">
-                        Querying Vector DB...
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
-            <div ref={messagesEndRef} />
-          </div>
-        </div>
-
-        {/* Input Bar */}
-        <div className="p-8 bg-white border-t border-slate-200">
-          <div className="max-w-3xl mx-auto relative">
-            <input 
-              type="text"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && handleSendMessage()}
-              placeholder="Type your message here..."
-              className="w-full bg-slate-50 border border-slate-200 rounded-2xl px-6 py-5 text-sm focus:outline-none focus:ring-4 focus:ring-emerald-500/10 focus:border-emerald-500 transition-all shadow-inner pr-16"
-            />
-            <button 
-              onClick={() => handleSendMessage()}
-              disabled={!input.trim() || isLoading}
-              className="absolute right-3 top-3 bottom-3 bg-[#1a4d33] text-white px-5 rounded-xl hover:bg-[#143d28] disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-lg shadow-emerald-900/20 flex items-center justify-center"
-            >
-              <Send size={18} />
-            </button>
-          </div>
-          <p className="text-center text-[10px] text-slate-400 mt-4">
-            V Cube HR Assistant can make mistakes. Check important info.
-          </p>
-        </div>
-      </main>
-    </div>
-  );
+  const [user, setUser] = useState<User | null>(null);
+  return user ? <Chat user={user} onSignOut={() => setUser(null)} /> : <SignIn onSignIn={setUser} />;
 }

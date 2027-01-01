@@ -65,32 +65,24 @@ Commuter benefits include a pre-tax transit pass program.`
   }
 ];
 
-export function retrieveContext(query: string): string {
-  const lowercaseQuery = query.toLowerCase();
-  const queryWords = lowercaseQuery.split(/\s+/).filter(word => word.length > 3);
-  
-  const relevantDocs = KNOWLEDGE_BASE.filter(doc => {
-    const title = doc.title.toLowerCase();
-    const content = doc.content.toLowerCase();
-    const category = doc.category.toLowerCase();
-    
-    // Check for direct match first
-    if (title.includes(lowercaseQuery) || content.includes(lowercaseQuery) || category.includes(lowercaseQuery)) {
-      return true;
-    }
-    
-    // Check for word matches
-    return queryWords.some(word => title.includes(word) || content.includes(word) || category.includes(word));
-  });
+const COMMON_WORDS = new Set(["what", "when", "where", "which", "does", "have", "about", "explain", "describe", "tell", "please", "clearly", "cube", "company", "policy", "policies", "employee", "employees", "with", "from", "that", "this", "there", "many", "much", "your", "the", "are", "for", "can", "how", "and", "get", "our", "you", "step", "will", "should"]);
+/** Everyday words people use for things the policies call something else. */
+const SAME_MEANING: Record<string, string> = {
+  holiday: "leave", holidays: "leave", vacation: "leave", ill: "sick", medical: "health", insurance: "health", doctor: "health",
+  timing: "hours", timings: "hours", late: "grace", time: "hours", joining: "onboarding", join: "onboarding", induction: "onboarding",
+  food: "lunch", perks: "perks", rules: "attendance", email: "contact", phone: "contact", problem: "contact"
+};
+const stem = (word: string) => word.replace(/(ies|es|s)$/, (end) => (end === "ies" ? "y" : ""));
 
-  if (relevantDocs.length === 0) return "";
-
-  // Sort by relevance (number of word matches)
-  const sortedDocs = relevantDocs.sort((a, b) => {
-    const aMatches = queryWords.filter(word => a.title.toLowerCase().includes(word) || a.content.toLowerCase().includes(word)).length;
-    const bMatches = queryWords.filter(word => b.title.toLowerCase().includes(word) || b.content.toLowerCase().includes(word)).length;
-    return bMatches - aMatches;
-  });
-
-  return sortedDocs.slice(0, 3).map(doc => `[Source: ${doc.title}]\n${doc.content}`).join('\n\n');
+/** Returns the policies that best match a question, most relevant first. */
+export function findPolicies(query: string, limit = 2): Document[] {
+  const words = [...new Set((query.toLowerCase().match(/[a-z]+/g) ?? [])
+    .filter((word) => word.length > 2 && !COMMON_WORDS.has(word))
+    .map((word) => stem(SAME_MEANING[word] ?? word)))];
+  const scored = KNOWLEDGE_BASE.map((doc) => {
+    const title = `${doc.title} ${doc.category}`.toLowerCase(), content = doc.content.toLowerCase();
+    const score = words.reduce((sum, word) => sum + (title.includes(word) ? 3 : 0) + (content.includes(word) ? 1 : 0), 0);
+    return { doc, score };
+  }).filter(({ score }) => score > 0).sort((a, b) => b.score - a.score);
+  return scored.filter(({ score }) => score >= scored[0].score / 2).slice(0, limit).map(({ doc }) => doc);
 }
