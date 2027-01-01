@@ -11,7 +11,7 @@ A chat assistant that answers new employees' questions about leave, attendance, 
 ![Gemini API](https://img.shields.io/badge/Gemini%20API-4285F4?style=flat&logo=googlegemini&logoColor=white)
 
 **Live page:** https://ai-powered-hr-assistant.vercel.app
-This is an interface preview. Sign-in and chat need the server, which is not hosted yet.
+Sign in with one of the sample people on the page. The server is on a free plan and sleeps when nobody uses it, so the first sign-in can take about a minute. Saved chats are cleared when it sleeps.
 
 ## How it works
 
@@ -35,7 +35,7 @@ The server looks up matching policies first and gives that text to Gemini, so an
 - Answers based on a small policy knowledge base, with the policies used shown under each answer
 - Works without an AI key
 - A 3D cube that turns to the topic you point at
-- At most 20 sign-in attempts per visitor every 15 minutes
+- At most 20 wrong sign-ins per visitor every 15 minutes
 - Employees can ask about their own salary and joining date
 - Saved chats that only their owner can open
 
@@ -75,8 +75,9 @@ Open http://localhost:3000 and sign in as the sample employee `john.doe@vcube.co
 `render.yaml` runs the website and the API on one free Render server.
 
 1. In the Render dashboard, choose **New > Blueprint** and connect this repository.
-2. Enter a new `GEMINI_API_KEY` when asked. `SESSION_SECRET` is created for you.
+2. Enter a new `GEMINI_API_KEY` when asked, or leave it empty. `SESSION_SECRET` is created for you.
 3. Click **Deploy Blueprint**, then open `/api/health` on the new address. It should show `ok`.
+4. Put that address in `vercel.json`, so the Vercel page sends its `/api` calls there.
 
 The free server sleeps after 15 idle minutes and loses saved chats when it restarts. `render.yaml` explains how to add a disk.
 

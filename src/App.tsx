@@ -50,6 +50,15 @@ function SignIn({ onSignIn }: { onSignIn: (user: User) => void }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [face, setFace] = useState(0);
+  const [slow, setSlow] = useState(false);
+
+  // The free server sleeps when nobody uses it. Opening the page wakes it up.
+  useEffect(() => { fetch('/api/health').catch(() => {}); }, []);
+  useEffect(() => {
+    if (!busy) return setSlow(false);
+    const timer = setTimeout(() => setSlow(true), 4000);
+    return () => clearTimeout(timer);
+  }, [busy]);
 
   const signIn = async (event: FormEvent) => {
     event.preventDefault();
@@ -89,6 +98,7 @@ function SignIn({ onSignIn }: { onSignIn: (user: User) => void }) {
           <button disabled={busy} className="flex w-full items-center justify-center gap-3 rounded-xl bg-sea py-4 text-lg font-bold text-white transition-colors hover:bg-ink disabled:opacity-80">
             {busy ? <><CubeLoader /> Signing in…</> : 'Sign in'}
           </button>
+          {slow && <p role="status">The server was asleep and is waking up. This can take about a minute.</p>}
         </form>
         <div className="mt-7 border-t-2 border-line pt-6">
           <p>This is a demo with made-up employees. Fill in the form as:</p>

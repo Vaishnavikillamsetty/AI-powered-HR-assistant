@@ -1,5 +1,5 @@
 # Hosting setup for Render. One server runs both the website and the API.
-# Nothing is deployed until you create a Blueprint from this file in the Render dashboard.
+# The live server is managed from this file through a Render Blueprint.
 #
 # The free plan has no permanent storage: saved chats are lost when the server restarts
 # or sleeps after 15 idle minutes. To keep them, use "plan: 0.5c-512mb" (paid) and add:

@@ -96,14 +96,14 @@ insertEmp.run("VC-1002", "Jane Smith", "jane.smith@vcube.com", 105000, "2020-11-
 insertEmp.run("VC-1003", "Vaishu", "vaishu@vcube.com", 120000, "2023-01-01");
 insertEmp.run("VC-1004", "Vaishnavi", "vaishnavi@vcube.com", 120000, "2023-01-01");
 
-// Slows down guessing: 20 sign-in attempts per visitor every 15 minutes
+// Slows down guessing: 20 wrong sign-ins per visitor every 15 minutes
 const attempts = new Map<string, { count: number; resetAt: number }>();
 const limitSignIns: express.RequestHandler = (req, res, next) => {
   const now = Date.now(), key = req.ip || "unknown";
   if (attempts.size > 5000) attempts.clear();
   const entry = attempts.get(key);
-  if (!entry || entry.resetAt < now) attempts.set(key, { count: 1, resetAt: now + 15 * 60 * 1000 });
-  else if (++entry.count > 20) {
+  if (!entry || entry.resetAt < now) attempts.set(key, { count: 0, resetAt: now + 15 * 60 * 1000 });
+  else if (entry.count >= 20) {
     res.status(429).json({ success: false, message: "Too many sign-in attempts. Please wait 15 minutes." });
     return;
   }
@@ -170,6 +170,7 @@ async function startServer() {
       db.prepare("INSERT INTO login_logs (employee_id, email, status) VALUES (?, ?, ?)").run(employeeId, email, 'SUCCESS');
       res.json({ success: true, employee: { id: employee.id, name: employee.name }, token: createToken(employee.id) });
     } else {
+      attempts.get(req.ip || "unknown")!.count++;
       db.prepare("INSERT INTO login_logs (employee_id, email, status) VALUES (?, ?, ?)").run(employeeId, email, 'FAILED');
       res.status(401).json({ success: false, message: "Invalid Employee ID or Work Email. Access Denied." });
     }
