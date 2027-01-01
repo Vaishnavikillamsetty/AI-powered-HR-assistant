@@ -1,0 +1,29 @@
+# Hosting setup for Render. One server runs both the website and the API.
+# Nothing is deployed until you create a Blueprint from this file in the Render dashboard.
+#
+# The free plan has no permanent storage: saved chats are lost when the server restarts
+# or sleeps after 15 idle minutes. To keep them, use "plan: 0.5c-512mb" (paid) and add:
+#   disk: { name: hr-data, mountPath: /var/data, sizeGB: 1 }
+# and under envVars:
+#   - key: DATABASE_PATH
+#     value: /var/data/hr_assistant.db
+services:
+  - type: web
+    name: hr-assistant
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: 22.22.3
+      - key: NODE_ENV
+        value: production
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: GEMINI_API_KEY
+        sync: false # Render asks you for this. Never write it here.
+      - key: GEMINI_MODEL
+        value: gemini-flash-latest

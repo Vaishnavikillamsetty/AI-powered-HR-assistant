@@ -121,6 +121,12 @@ async function startServer() {
   const app = express();
   app.use(express.json());
 
+  // The host checks this before sending visitors to a new version.
+  app.get("/api/health", (req, res) => {
+    db.prepare("SELECT 1").get();
+    res.json({ status: "ok" });
+  });
+
   // API Routes
   app.get("/api/knowledge", (req, res) => {
     const data = db.prepare("SELECT * FROM knowledge_base").all();
